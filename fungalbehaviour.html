@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Fungal Growth Simulator (on a slice of bread)</title>
+  <style>
+    :root{
+      --bg:#efe1c6; /* bread crust */
+      --panel:#fffaf0;
+      --accent:#6a4f4b;
+      --muted:#6b6b6b;
+    }
+    html,body{height:100%;margin:0;font-family:Inter,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#f6ead0 0%, #efe1c6 100%);}
+    .wrap{display:grid;grid-template-columns:1fr 360px;gap:18px;padding:18px;height:100%;box-sizing:border-box}
+    header{grid-column:1/-1;display:flex;align-items:center;gap:12px}
+    h1{margin:0;font-size:18px;color:var(--accent)}
+    .sim-card{background:var(--panel);border-radius:12px;padding:12px;box-shadow:0 6px 18px rgba(0,0,0,0.08);display:flex;flex-direction:column}
+    #canvasWrap{flex:1;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#fff8f0 0%, #efe1c6 100%);border-radius:8px;padding:10px}
+    canvas{background:transparent;border-radius:6px;box-shadow:inset 0 -20px 40px rgba(0,0,0,0.04)}
+    .panel{background:#fff;border-radius:12px;padding:14px;box-shadow:0 6px 18px rgba(0,0,0,0.06);height:calc(100% - 24px);overflow:auto}
+    label{display:block;font-size:13px;color:var(--muted);margin-top:10px}
+    .row{display:flex;gap:10px;align-items:center}
+    input[type=range]{width:100%}
+    .small{font-size:12px;color:var(--muted)}
+    .controls{display:flex;gap:8px;margin-top:10px}
+    button{padding:8px 10px;border-radius:8px;border:0;background:var(--accent);color:white;cursor:pointer}
+    button.secondary{background:#e7e7e7;color:var(--accent)}
+    .stat{display:flex;justify-content:space-between;font-size:13px;margin-top:8px}
+    footer{grid-column:1/-1;padding:0 18px 12px;color:var(--muted);font-size:12px}
+    .legend{display:flex;gap:8px;align-items:center;margin-top:8px}
+    .swatch{width:18px;height:12px;border-radius:3px}
+    .muted-box{background:linear-gradient(180deg,#f3dcb0, #eecf8c);border-radius:6px;padding:6px;font-size:12px;color:#4c3b3a}
+    .small-input{width:64px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Fungal Growth Simulator — slice of bread</h1>
+      <div class="small">Adjust environmental factors to see how a fungal colony spreads across bread. Live and interactive.</div>
+    </header>
+
+    <section class="sim-card">
+      <div id="canvasWrap">
+        <canvas id="simCanvas" width="720" height="480"></canvas>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:10px;align-items:center;justify-content:space-between">
+        <div class="legend">
+          <div class="swatch" style="background:#f5e3b8;border:1px solid #e2cfa0"></div><div class="small">Bread</div>
+          <div class="swatch" style="background:#4caf50"></div><div class="small">Fungal mycelium</div>
+          <div class="swatch" style="background:#2e7d32"></div><div class="small">Dense colony</div>
+          <div class="swatch" style="background:#d0d0d0"></div><div class="small">Dead/treated</div>
+        </div>
+        <div class="muted-box">Coverage: <span id="coverage">0%</span></div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Environment & Controls</strong>
+        <div class="small">Timestep: <span id="tick">0</span></div>
+      </div>
+
+      <label>Temperature (°C) <span id="tempVal" class="small">25</span></label>
+      <input id="temperature" type="range" min="0" max="40" value="25">
+
+      <label>Humidity (%) <span id="humVal" class="small">80</span></label>
+      <input id="humidity" type="range" min="0" max="100" value="80">
+
+      <label>Sugar level (nutrient proxy) <span id="sugarVal" class="small">60</span></label>
+      <input id="sugar" type="range" min="0" max="100" value="60">
+
+      <label>Light exposure (inhibits growth)</label>
+      <div class="row"><input id="light" type="checkbox"><div class="small">On (daylight) — reduces growth</div></div>
+
+      <label>Antifungal strength (%) <span id="antiVal" class="small">0</span></label>
+      <input id="antifungal" type="range" min="0" max="100" value="0">
+
+      <label>Initial spore count <span id="sporeVal" class="small">30</span></label>
+      <input id="spores" type="range" min="0" max="1000" value="30">
+
+      <label>Diffusion / Spread speed <span id="speedVal" class="small">1.0</span></label>
+      <input id="speed" type="range" min="0" max="5" step="0.1" value="1">
+
+      <div class="controls">
+        <button id="startBtn">Start</button>
+        <button id="pauseBtn" class="secondary">Pause</button>
+        <button id="stepBtn" class="secondary">Step</button>
+        <button id="resetBtn" class="secondary">Reset</button>
+      </div>
+
+      <div class="stat"><div>Cells occupied</div><div id="occupied">0</div></div>
+      <div class="stat"><div>Colony clusters</div><div id="clusters">0</div></div>
+
+      <label style="margin-top:10px">Simulation size</label>
+      <div class="row"><select id="gridSize"><option value="150">150 × 100</option><option value="200">200 × 133</option><option value="120">120 × 80</option></select><div class="small">(pixels aggregated into cells)</div></div>
+
+      <label style="margin-top:8px">Notes</label>
+      <div class="small">This is a simplified model: growth is stochastic and depends on temperature, humidity, nutrients, light and antifungal treatment. Use Reset after changing grid size.</div>
+    </aside>
+
+    <footer>Tip: Increase humidity and sugar to encourage rapid growth. Antifungal reduces both spread probability and can kill cells over time.</footer>
+  </div>
+
+  <script>
+    // Single-file fungal growth simulator
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // UI elements
+    const tempS = document.getElementById('temperature');
+    const humS = document.getElementById('humidity');
+    const sugarS = document.getElementById('sugar');
+    const lightC = document.getElementById('light');
+    const antiS = document.getElementById('antifungal');
+    const sporesS = document.getElementById('spores');
+    const speedS = document.getElementById('speed');
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const stepBtn = document.getElementById('stepBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const coverageEl = document.getElementById('coverage');
+    const occupiedEl = document.getElementById('occupied');
+    const clustersEl = document.getElementById('clusters');
+    const tickEl = document.getElementById('tick');
+    const gridSizeSelect = document.getElementById('gridSize');
+
+    // displays
+    const tempVal = document.getElementById('tempVal');
+    const humVal = document.getElementById('humVal');
+    const sugarVal = document.getElementById('sugarVal');
+    const antiVal = document.getElementById('antiVal');
+    const sporeVal = document.getElementById('sporeVal');
+    const speedVal = document.getElementById('speedVal');
+
+    // parameters
+    let gridW = parseInt(gridSizeSelect.value); // logical cells across
+    let aspect = 2/3; // height ratio relative to width
+    let gridH = Math.round(gridW * aspect);
+    let cellSize = Math.floor(Math.min(canvas.width / gridW, canvas.height / gridH));
+
+    // grid states: 0 empty, 1 colonized (thin), 2 dense, 3 dead/treated
+    let grid = [];
+    let tick = 0;
+    let running = false;
+    let rafId = null;
+
+    function initGrid(){
+      gridW = parseInt(gridSizeSelect.value);
+      gridH = Math.round(gridW * aspect);
+      cellSize = Math.floor(Math.min(canvas.width / gridW, canvas.height / gridH));
+      grid = new Array(gridH);
+      for(let y=0;y<gridH;y++){
+        grid[y] = new Array(gridW).fill(0);
+      }
+      tick = 0;
+      updateDisplays();
+    }
+
+    function randomSeed(count){
+      for(let i=0;i<count;i++){
+        let x = Math.floor(Math.random()*gridW);
+        let y = Math.floor(Math.random()*gridH);
+        grid[y][x] = 1; // seed as colonized
+      }
+    }
+
+    function draw(){
+      // clear to bread background
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      // draw crust-like rectangle
+      ctx.fillStyle = '#f5e3b8';
+      const pad = 12;
+      const bw = cellSize*gridW;
+      const bh = cellSize*gridH;
+      const ox = (canvas.width - bw)/2;
+      const oy = (canvas.height - bh)/2;
+      // subtle noise with radial gradient
+      const g = ctx.createLinearGradient(0,oy,0,oy+bh);
+      g.addColorStop(0,'#fff8f0');
+      g.addColorStop(1,'#f3dca8');
+      ctx.fillStyle = g;
+      roundRect(ctx,ox-pad,oy-pad,bw+pad*2,bh+pad*2,12);
+      ctx.fill();
+
+      // draw cells
+      for(let y=0;y<gridH;y++){
+        for(let x=0;x<gridW;x++){
+          const s = grid[y][x];
+          if(s===0) continue; // leave bread visible
+          let cx = ox + x*cellSize;
+          let cy = oy + y*cellSize;
+          if(s===1){ // light mycelium
+            ctx.fillStyle = 'rgba(84,160,96,0.6)';
+            ctx.fillRect(cx,cy,cellSize,cellSize);
+          } else if(s===2){ // dense colony
+            ctx.fillStyle = 'rgba(46,125,50,0.95)';
+            ctx.fillRect(cx,cy,cellSize,cellSize);
+          } else if(s===3){ // dead
+            ctx.fillStyle = 'rgba(200,200,200,0.9)';
+            ctx.fillRect(cx,cy,cellSize,cellSize);
+          }
+        }
+      }
+
+      // draw grid border
+      ctx.strokeStyle = 'rgba(0,0,0,0.05)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ox-pad,oy-pad,bw+pad*2,bh+pad*2);
+
+      // update stats
+      updateDisplays();
+    }
+
+    function roundRect(ctx,x,y,w,h,r){
+      ctx.beginPath();
+      ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r);
+      ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r);
+      ctx.arcTo(x,y,x+w,y,r);
+      ctx.closePath();
+    }
+
+    // growth model helpers
+    function tempFactor(T){
+      // gaussian centered at 25C, sigma 8
+      const mu = 25; const sigma = 8;
+      return Math.exp(-Math.pow(T-mu,2)/(2*sigma*sigma));
+    }
+    function humidityFactor(H){
+      // linear preference: more humidity => better (0..1)
+      return H/100;
+    }
+    function sugarFactor(S){
+      return S/100;
+    }
+    function lightFactor(on){
+      return on?0.6:1.0; // light reduces growth to 60%
+    }
+    function antifungalFactor(A){
+      return 1 - (A/100); // reduces growth probability
+    }
+
+    function stepSim(){
+      const T = parseFloat(tempS.value);
+      const H = parseFloat(humS.value);
+      const S = parseFloat(sugarS.value);
+      const light = lightC.checked;
+      const anti = parseFloat(antiS.value);
+      const spreadSpeed = parseFloat(speedS.value);
+
+      const baseProb = 0.25; // base chance to colonize neighbor per tick
+      const tF = tempFactor(T);
+      const hF = humidityFactor(H);
+      const sF = sugarFactor(S);
+      const lF = lightFactor(light);
+      const aF = antifungalFactor(anti);
+
+      // create a copy for updates
+      const newGrid = grid.map(row => row.slice());
+
+      for(let y=0;y<gridH;y++){
+        for(let x=0;x<gridW;x++){
+          const state = grid[y][x];
+          if(state===0) continue;
+
+          // antifungal can kill existing cells probabilistically
+          if(state!==3 && anti>0){
+            // stronger antifungal more likely to kill
+            const killProb = (anti/200); // small chance each tick
+            if(Math.random() < killProb){
+              newGrid[y][x] = 3; // dead
+              continue;
+            }
+          }
+
+          // densification: colonized becomes dense over time
+          if(state===1 && Math.random() < 0.02*spreadSpeed){
+            newGrid[y][x] = 2;
+          }
+
+          // spreading to neighbors
+          const neighbors = getNeighbors(x,y);
+          neighbors.forEach(n => {
+            const [nx,ny] = n;
+            if(grid[ny][nx]===0){
+              // probability influenced by environment and local density
+              // local density: number of colonized neighbors
+              const local = localColonizedCount(nx,ny);
+              const densityBoost = Math.min(1, local/4);
+              const prob = baseProb * tF * hF * sF * lF * aF * (0.2 + 0.8*densityBoost) * (0.5 + 0.5*spreadSpeed/2);
+              if(Math.random() < prob){
+                newGrid[ny][nx] = 1;
+              }
+            }
+          });
+        }
+      }
+
+      grid = newGrid;
+      tick += 1;
+    }
+
+    function getNeighbors(x,y){
+      const out = [];
+      for(let dy=-1;dy<=1;dy++){
+        for(let dx=-1;dx<=1;dx++){
+          if(dx===0 && dy===0) continue;
+          const nx = x+dx, ny = y+dy;
+          if(nx>=0 && nx<gridW && ny>=0 && ny<gridH) out.push([nx,ny]);
+        }
+      }
+      return out;
+    }
+
+    function localColonizedCount(x,y){
+      let c=0;
+      const n = getNeighbors(x,y);
+      n.forEach(p => { if(grid[p[1]][p[0]]===1 || grid[p[1]][p[0]]===2) c++; });
+      return c;
+    }
+
+    function countStats(){
+      let occ=0; let clusters=0;
+      const vis = new Array(gridH).fill(0).map(()=>new Array(gridW).fill(false));
+      for(let y=0;y<gridH;y++){
+        for(let x=0;x<gridW;x++){
+          if(grid[y][x]===1 || grid[y][x]===2) occ++;
+          if((grid[y][x]===1 || grid[y][x]===2) && !vis[y][x]){
+            clusters++;
+            floodfillMark(x,y,vis);
+          }
+        }
+      }
+      return {occ,clusters};
+    }
+
+    function floodfillMark(sx,sy,vis){
+      const stack = [[sx,sy]];
+      while(stack.length){
+        const [x,y] = stack.pop();
+        if(x<0||y<0||x>=gridW||y>=gridH) continue;
+        if(vis[y][x]) continue;
+        if(!(grid[y][x]===1||grid[y][x]===2)) continue;
+        vis[y][x]=true;
+        getNeighbors(x,y).forEach(n => stack.push(n));
+      }
+    }
+
+    // UI wiring
+    function updateDisplays(){
+      tempVal.textContent = tempS.value;
+      humVal.textContent = humS.value;
+      sugarVal.textContent = sugarS.value;
+      antiVal.textContent = antiS.value;
+      sporeVal.textContent = sporesS.value;
+      speedVal.textContent = speedS.value;
+      tickEl.textContent = tick;
+      const {occ,clusters} = countStats();
+      occupiedEl.textContent = occ;
+      clustersEl.textContent = clusters;
+      const coverage = Math.round(100 * occ / (gridW*gridH));
+      coverageEl.textContent = coverage + '%';
+    }
+
+    function loop(){
+      // run multiple steps depending on speed
+      if(running){
+        const speed = Math.max(0.1, parseFloat(speedS.value));
+        const steps = Math.max(1, Math.round(speed));
+        for(let i=0;i<steps;i++) stepSim();
+      }
+      draw();
+      rafId = requestAnimationFrame(loop);
+    }
+
+    // events
+    startBtn.addEventListener('click', ()=>{ running = true; startBtn.disabled=true; pauseBtn.disabled=false; });
+    pauseBtn.addEventListener('click', ()=>{ running=false; startBtn.disabled=false; pauseBtn.disabled=true; });
+    stepBtn.addEventListener('click', ()=>{ stepSim(); draw(); });
+    resetBtn.addEventListener('click', ()=>{ running=false; startBtn.disabled=false; pauseBtn.disabled=true; initGrid(); randomSeed(parseInt(sporesS.value)); draw(); });
+
+    // update live text
+    [tempS,humS,sugarS,antiS,sporesS,speedS].forEach(el=>el.addEventListener('input', ()=>{ updateDisplays(); }));
+
+    gridSizeSelect.addEventListener('change', ()=>{ initGrid(); randomSeed(parseInt(sporesS.value)); draw(); });
+
+    // initial setup
+    initGrid();
+    randomSeed(parseInt(sporesS.value));
+    draw();
+    pauseBtn.disabled = true;
+
+    // start the animation loop
+    loop();
+
+    // make canvas responsive
+    window.addEventListener('resize', ()=>{
+      // keep canvas size but redraw cellSize
+      // optional: adapt canvas to container
+      draw();
+    });
+
+  </script>
+</body>
+</html>

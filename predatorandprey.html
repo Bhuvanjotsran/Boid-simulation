@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Predator-Prey Simulation</title>
+  <style>
+    body {
+      background: black;
+      margin: 0;
+      overflow: hidden;
+      color: yellow;
+      font-family: Arial, sans-serif;
+      text-align: center;
+    }
+    #info {
+      position: absolute;
+      top: 10px;
+      width: 100%;
+    }
+  </style>
+</head>
+<body>
+<div id="info">Predators = Yellow | Prey = White</div>
+<canvas id="sim"></canvas>
+
+<script>
+const canvas = document.getElementById("sim");
+const ctx = canvas.getContext("2d");
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+class Entity {
+  constructor(x, y, speed, color, size) {
+    this.x = x;
+    this.y = y;
+    this.speed = speed;
+    this.color = color;
+    this.size = size;
+  }
+  draw() {
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+class Prey extends Entity {
+  update() {
+    // random movement
+    this.x += (Math.random() - 0.5) * this.speed;
+    this.y += (Math.random() - 0.5) * this.speed;
+
+    this.bound();
+  }
+  bound() {
+    this.x = Math.max(0, Math.min(canvas.width, this.x));
+    this.y = Math.max(0, Math.min(canvas.height, this.y));
+  }
+}
+
+class Predator extends Entity {
+  update(preyList) {
+    if (preyList.length == 0) return;
+  
+    // find nearest prey
+    let nearest = preyList[0];
+    let minDist = Infinity;
+    for (let p of preyList) {
+      let dx = p.x - this.x;
+      let dy = p.y - this.y;
+      let dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < minDist) {
+        minDist = dist;
+        nearest = p;
+      }
+    }
+    
+    // chase prey
+    let angle = Math.atan2(nearest.x - this.x, nearest.y - this.y);
+    this.x += Math.sin(angle) * this.speed;
+    this.y += Math.cos(angle) * this.speed;
+
+    // check collision
+    if (minDist < this.size + nearest.size) {
+      preyList.splice(preyList.indexOf(nearest), 1);
+    }
+  }
+}
+
+let prey = [];
+let predators = [];
+
+// spawn prey (white)
+for (let i = 0; i < 80; i++) {
+  prey.push(new Prey(Math.random() * canvas.width, Math.random() * canvas.height, 2, "white", 4));
+}
+
+// spawn predators (yellow)
+for (let i = 0; i < 10; i++) {
+  predators.push(new Predator(Math.random() * canvas.width, Math.random() * canvas.height, 3, "yellow", 6));
+}
+
+function animate() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  prey.forEach(p => {
+    p.update();
+    p.draw();
+  });
+
+  predators.forEach(pred => {
+    pred.update(prey);
+    pred.draw();
+  });
+
+  requestAnimationFrame(animate);
+}
+
+animate();
+</script>
+</body>
+</html>

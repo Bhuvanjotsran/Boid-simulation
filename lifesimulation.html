@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Life Simulation</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    :root{--bg:#0b1020;--panel:#0f1724;--accent:#ffd166;--muted:#9aa4b2}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,#071028 0%, #0b1020 100%);color:#e6eef8}
+    .app{display:grid;grid-template-columns:1fr 320px;gap:16px;height:100vh;padding:16px;box-sizing:border-box}
+    .viewport{background:#061022;border-radius:12px;box-shadow:0 6px 30px rgba(0,0,0,.6);position:relative;overflow:hidden}
+    canvas{display:block;width:100%;height:100%}
+    .panel{width:320px;padding:16px;background:linear-gradient(180deg,var(--panel),#07101a);border-radius:12px;box-shadow:0 6px 30px rgba(0,0,0,.6);overflow:auto}
+    h1{font-size:18px;margin:0 0 12px}
+    label{display:block;font-size:12px;color:var(--muted);margin-top:10px}
+    input[type=range]{width:100%}
+    .row{display:flex;gap:8px;align-items:center}
+    button{background:var(--accent);border:0;padding:8px 10px;border-radius:8px;font-weight:600;cursor:pointer}
+    .small{font-size:13px;color:var(--muted)}
+    footer{margin-top:12px;font-size:12px;color:var(--muted)}
+    .stat{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed rgba(255,255,255,0.03)}
+    .muted{color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="viewport">
+      <canvas id="world"></canvas>
+    </div>
+    <div class="panel">
+      <h1>Life Simulation</h1>
+      <div class="small">A simple ecosystem: Plants (green), Herbivores (yellow), Predators (red). Agents have energy, move, eat, reproduce, and die.</div>
+
+      <label>Plant growth rate <span id="plantRateLabel">0.02</span></label>
+      <input id="plantRate" type="range" min="0" max="0.2" step="0.005" value="0.02">
+
+      <label>Initial herbivores <span id="initHerbLabel">30</span></label>
+      <input id="initHerb" type="range" min="0" max="200" step="1" value="30">
+
+      <label>Initial predators <span id="initPredLabel">8</span></label>
+      <input id="initPred" type="range" min="0" max="100" step="1" value="8">
+
+      <label>Herbivore reproduction cost <span id="herbReproLabel">40</span></label>
+      <input id="herbRepro" type="range" min="10" max="120" step="1" value="40">
+
+      <label>Predator reproduction cost <span id="predReproLabel">80</span></label>
+      <input id="predRepro" type="range" min="20" max="200" step="1" value="80">
+
+      <label>Simulation speed <span id="speedLabel">1</span></label>
+      <input id="simSpeed" type="range" min="0.1" max="3" step="0.1" value="1">
+
+      <div style="margin-top:12px;display:flex;gap:8px">
+        <button id="startBtn">Pause</button>
+        <button id="randBtn">Randomize</button>
+        <button id="resetBtn">Reset</button>
+      </div>
+
+      <div style="margin-top:12px">
+        <div class="stat"><div>Plants</div><div id="statPlants">0</div></div>
+        <div class="stat"><div>Herbivores</div><div id="statHerbs">0</div></div>
+        <div class="stat"><div>Predators</div><div id="statPreds">0</div></div>
+        <div class="stat"><div>Day</div><div id="statTime">0</div></div>
+      </div>
+
+      <footer>
+        Tips: Click canvas to add a plant. Shift+click to add a herbivore. Ctrl+click to add a predator. Adjust rates while simulation runs.
+      </footer>
+    </div>
+  </div>
+
+<script>
+// ---- Simulation parameters ----
+const cfg = {
+  plantGrowthRate: 0.02,       // chance per cell per tick to grow plant
+  gridSize: 80,                // plant grid resolution (80x80)
+  cellSize: null,              // computed from canvas
+  herbivoreCount: 30,
+  predatorCount: 8,
+  herbReproEnergy: 40,
+  predReproEnergy: 80,
+  simSpeed: 1
+};
+
+// ---- World state ----
+let canvas, ctx, W, H;
+let plantGrid;
+let agents = []; // herbivores + predators
+let running = true;
+let tick = 0;
+
+class Agent {
+  constructor(x,y,type){
+    this.x = x; this.y = y;
+    this.vx = (Math.random()-0.5)*1.5; this.vy = (Math.random()-0.5)*1.5;
+    this.type = type; // 'herb' or 'pred'
+    this.energy = type==='herb' ? 30 + Math.random()*10 : 60 + Math.random()*40;
+    this.size = type==='herb' ? 3 : 4;
+    this.age = 0;
+  }
+  step(dt){
+    // simple wandering with slight attraction/repulsion
+    this.age++;
+    // senses
+    if(this.type==='herb'){
+      // move toward nearest plant within radius
+      const p = findNearestPlant(this.x,this.y, 40);
+      if(p){ this.seek(p.x,p.y, 0.06); }
+    } else {
+      // predators seek nearest herbivore
+      const h = findNearestAgent(this.x,this.y, 80, 'herb');
+      if(h){ this.seek(h.x,h.y, 0.08); }
+    }
+    // random jitter
+    this.vx += (Math.random()-0.5)*0.2; this.vy += (Math.random()-0.5)*0.2;
+    // speed cap
+    const maxSp = this.type==='herb' ? 1.8 : 2.1;
+    const sp = Math.hypot(this.vx,this.vy);
+    if(sp>maxSp){ this.vx = this.vx/sp*maxSp; this.vy = this.vy/sp*maxSp; }
+    this.x += this.vx * dt * cfg.simSpeed;
+    this.y += this.vy * dt * cfg.simSpeed;
+
+    // stay in bounds
+    if(this.x<0){ this.x=0; this.vx*=-0.6 }
+    if(this.y<0){ this.y=0; this.vy*=-0.6 }
+    if(this.x>W){ this.x=W; this.vx*=-0.6 }
+    if(this.y>H){ this.y=H; this.vy*=-0.6 }
+
+    // interactions
+    if(this.type==='herb'){
+      // eat plant if on it
+      const gx = Math.floor(this.x / cfg.cellSize);
+      const gy = Math.floor(this.y / cfg.cellSize);
+      if(plantGrid[gx] && plantGrid[gx][gy]){
+        plantGrid[gx][gy] = false; // eaten
+        this.energy += 12;
+      }
+      // reproduce
+      if(this.energy>cfg.herbReproEnergy && Math.random()<0.005){ this.energy *= 0.5; agents.push(new Agent(this.x+Math.random()*6-3,this.y+Math.random()*6-3,'herb')); }
+      // energy cost
+      this.energy -= 0.02;
+    } else {
+      // predator eats herbivore on collision
+      for(let i=0;i<agents.length;i++){
+        const a=agents[i];
+        if(a!==this && a.type==='herb'){
+          const d2=(a.x-this.x)*(a.x-this.x)+(a.y-this.y)*(a.y-this.y);
+          if(d2<36){ // collision radius
+            // eat
+            agents.splice(i,1);
+            this.energy += 30;
+            break;
+          }
+        }
+      }
+      // reproduce
+      if(this.energy>cfg.predReproEnergy && Math.random()<0.003){ this.energy *= 0.5; agents.push(new Agent(this.x+Math.random()*8-4,this.y+Math.random()*8-4,'pred')); }
+      // energy cost
+      this.energy -= 0.06;
+    }
+    // death by starvation or old age
+    if(this.energy<=0 || this.age>2000) this.dead = true;
+  }
+  seek(tx,ty,strength){
+    const dx = tx - this.x; const dy = ty - this.y;
+    const d = Math.hypot(dx,dy)+0.0001;
+    this.vx += (dx/d)*strength; this.vy += (dy/d)*strength;
+  }
+}
+
+// ---- Utility functions ----
+function createPlantGrid(cols,rows){
+  const g = new Array(cols);
+  for(let x=0;x<cols;x++){ g[x]=new Array(rows).fill(false); }
+  return g;
+}
+
+function plantTick(){
+  const cols = plantGrid.length; const rows = plantGrid[0].length;
+  for(let x=0;x<cols;x++){
+    for(let y=0;y<rows;y++){
+      if(!plantGrid[x][y]){
+        if(Math.random()<cfg.plantGrowthRate) plantGrid[x][y]=true;
+      } else {
+        // plants can sometimes die off
+        if(Math.random()<0.0003) plantGrid[x][y]=false;
+      }
+    }
+  }
+}
+
+function findNearestPlant(x,y,radius){
+  const cols = plantGrid.length; const rows = plantGrid[0].length;
+  const gx = Math.floor(x/cfg.cellSize), gy = Math.floor(y/cfg.cellSize);
+  const radCells = Math.ceil(radius/cfg.cellSize);
+  let best=null; let bestd=Infinity;
+  for(let dx=-radCells;dx<=radCells;dx++){
+    const cx=gx+dx; if(cx<0||cx>=cols) continue;
+    for(let dy=-radCells;dy<=radCells;dy++){
+      const cy=gy+dy; if(cy<0||cy>=rows) continue;
+      if(plantGrid[cx][cy]){
+        const px = (cx+0.5)*cfg.cellSize, py=(cy+0.5)*cfg.cellSize;
+        const d2=(px-x)*(px-x)+(py-y)*(py-y);
+        if(d2<bestd){bestd=d2; best={x:px,y:py}};
+      }
+    }
+  }
+  return best;
+}
+
+function findNearestAgent(x,y,radius,type){
+  let best=null; let bestd=Infinity; const r2=radius*radius;
+  for(const a of agents){ if(a.type!==type) continue; const d2=(a.x-x)*(a.x-x)+(a.y-y)*(a.y-y); if(d2<bestd && d2<r2){bestd=d2; best=a;} }
+  return best;
+}
+
+// ---- Setup & Controls ----
+function initCanvas(){
+  canvas = document.getElementById('world'); ctx = canvas.getContext('2d');
+  resize(); window.addEventListener('resize', resize);
+  canvas.addEventListener('click', onCanvasClick);
+}
+
+function onCanvasClick(e){
+  const rect = canvas.getBoundingClientRect(); const x=(e.clientX-rect.left)*(canvas.width/rect.width); const y=(e.clientY-rect.top)*(canvas.height/rect.height);
+  if(e.shiftKey){ agents.push(new Agent(x,y,'herb')); }
+  else if(e.ctrlKey || e.metaKey){ agents.push(new Agent(x,y,'pred')); }
+  else { // add plant to grid cell
+    const gx=Math.floor(x/cfg.cellSize), gy=Math.floor(y/cfg.cellSize); if(gx>=0 && gy>=0 && gx<plantGrid.length && gy<plantGrid[0].length) plantGrid[gx][gy]=true;
+  }
+}
+
+function resize(){
+  const vp = document.querySelector('.viewport');
+  const rect = vp.getBoundingClientRect();
+  W = Math.max(200, Math.floor(rect.width)); H = Math.max(200, Math.floor(rect.height));
+  canvas.width = W; canvas.height = H;
+  cfg.cellSize = Math.max(4, Math.floor(Math.min(W,H)/cfg.gridSize));
+  // re-create plant grid with new resolution
+  const cols = Math.floor(W/cfg.cellSize), rows = Math.floor(H/cfg.cellSize);
+  const newGrid = createPlantGrid(cols,rows);
+  // copy existing plants approximately
+  if(plantGrid){
+    for(let x=0;x<Math.min(cols,plantGrid.length);x++){
+      for(let y=0;y<Math.min(rows,plantGrid[0].length);y++) newGrid[x][y]=plantGrid[x][y];
+    }
+  }
+  plantGrid = newGrid;
+}
+
+function seedWorld(){
+  agents=[];
+  // plants random
+  for(let x=0;x<plantGrid.length;x++) for(let y=0;y<plantGrid[0].length;y++) plantGrid[x][y] = Math.random()<0.08;
+  for(let i=0;i<cfg.herbivoreCount;i++) agents.push(new Agent(Math.random()*W, Math.random()*H, 'herb'));
+  for(let i=0;i<cfg.predatorCount;i++) agents.push(new Agent(Math.random()*W, Math.random()*H, 'pred'));
+}
+
+// ---- Main loop & rendering ----
+function step(){
+  const dt = 1;
+  if(running){
+    // plant growth
+    plantTick();
+    // agents
+    for(let i=agents.length-1;i>=0;i--){
+      const a=agents[i]; a.step(dt);
+      if(a.dead) agents.splice(i,1);
+    }
+    tick++;
+  }
+  draw();
+  updateStats();
+  requestAnimationFrame(step);
+}
+
+function draw(){
+  // background
+  ctx.fillStyle = '#04101a'; ctx.fillRect(0,0,W,H);
+  // draw plants
+  const cols = plantGrid.length, rows = plantGrid[0].length;
+  const cs = cfg.cellSize;
+  for(let x=0;x<cols;x++){
+    for(let y=0;y<rows;y++){
+      if(plantGrid[x][y]){
+        const px = x*cs + cs*0.5, py = y*cs + cs*0.5;
+        ctx.fillStyle = 'rgba(84,200,125,0.95)';
+        ctx.beginPath(); ctx.arc(px,py, Math.max(1, cs*0.3), 0, Math.PI*2); ctx.fill();
+      }
+    }
+  }
+  // draw agents
+  for(const a of agents){
+    if(a.type==='herb'){
+      ctx.fillStyle = 'rgba(255,210,120,0.95)';
+      ctx.beginPath(); ctx.arc(a.x,a.y, a.size, 0, Math.PI*2); ctx.fill();
+      // energy bar
+      ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.fillRect(a.x-6,a.y+6,12,2);
+      ctx.fillStyle='rgba(30,200,120,0.85)'; ctx.fillRect(a.x-6,a.y+6, Math.max(0,Math.min(12,a.energy/60*12)),2);
+    } else {
+      ctx.fillStyle = 'rgba(255,100,100,0.95)'; ctx.beginPath(); ctx.moveTo(a.x+6,a.y); ctx.lineTo(a.x-3,a.y+4); ctx.lineTo(a.x-3,a.y-4); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='rgba(255,255,255,0.06)'; ctx.fillRect(a.x-7,a.y+6,14,2);
+      ctx.fillStyle='rgba(255,60,60,0.85)'; ctx.fillRect(a.x-7,a.y+6, Math.max(0,Math.min(14,a.energy/120*14)),2);
+    }
+  }
+}
+
+function updateStats(){
+  document.getElementById('statPlants').textContent = plantCount();
+  document.getElementById('statHerbs').textContent = agents.filter(a=>a.type==='herb').length;
+  document.getElementById('statPreds').textContent = agents.filter(a=>a.type==='pred').length;
+  document.getElementById('statTime').textContent = Math.floor(tick/60);
+}
+
+function plantCount(){ let c=0; for(let x=0;x<plantGrid.length;x++) for(let y=0;y<plantGrid[0].length;y++) if(plantGrid[x][y]) c++; return c; }
+
+// ---- UI wiring ----
+function wireUI(){
+  const plantRate = document.getElementById('plantRate'); const plantRateLabel=document.getElementById('plantRateLabel');
+  plantRate.addEventListener('input', ()=>{ cfg.plantGrowthRate = parseFloat(plantRate.value); plantRateLabel.textContent = cfg.plantGrowthRate; });
+
+  const ih=document.getElementById('initHerb'); const ihL=document.getElementById('initHerbLabel');
+  ih.addEventListener('input', ()=>{ cfg.herbivoreCount=parseInt(ih.value); ihL.textContent=ih.value; });
+
+  const ip=document.getElementById('initPred'); const ipL=document.getElementById('initPredLabel');
+  ip.addEventListener('input', ()=>{ cfg.predatorCount=parseInt(ip.value); ipL.textContent=ip.value; });
+
+  const hr=document.getElementById('herbRepro'); const hrL=document.getElementById('herbReproLabel');
+  hr.addEventListener('input', ()=>{ cfg.herbReproEnergy=parseInt(hr.value); hrL.textContent=hr.value; });
+
+  const pr=document.getElementById('predRepro'); const prL=document.getElementById('predReproLabel');
+  pr.addEventListener('input', ()=>{ cfg.predReproEnergy=parseInt(pr.value); prL.textContent=pr.value; });
+
+  const speed=document.getElementById('simSpeed'); const speedL=document.getElementById('speedLabel');
+  speed.addEventListener('input', ()=>{ cfg.simSpeed=parseFloat(speed.value); speedL.textContent = speed.value; });
+
+  document.getElementById('startBtn').addEventListener('click', ()=>{ running = !running; document.getElementById('startBtn').textContent = running ? 'Pause' : 'Play'; });
+  document.getElementById('randBtn').addEventListener('click', ()=>{ seedWorld(); });
+  document.getElementById('resetBtn').addEventListener('click', ()=>{ // reset to default
+    cfg.plantGrowthRate = 0.02; document.getElementById('plantRate').value = cfg.plantGrowthRate; document.getElementById('plantRateLabel').textContent = cfg.plantGrowthRate;
+    document.getElementById('initHerb').value = 30; document.getElementById('initHerbLabel').textContent = 30; cfg.herbivoreCount=30;
+    document.getElementById('initPred').value = 8; document.getElementById('initPredLabel').textContent = 8; cfg.predatorCount=8;
+    document.getElementById('herbRepro').value = 40; document.getElementById('herbReproLabel').textContent = 40; cfg.herbReproEnergy=40;
+    document.getElementById('predRepro').value = 80; document.getElementById('predReproLabel').textContent = 80; cfg.predReproEnergy=80;
+    cfg.simSpeed = 1; document.getElementById('simSpeed').value = 1; document.getElementById('speedLabel').textContent = 1;
+    seedWorld();
+  });
+}
+
+// ---- Init everything ----
+(function(){
+  initCanvas(); wireUI(); seedWorld(); step();
+})();
+
+</script>
+</body>
+</html>

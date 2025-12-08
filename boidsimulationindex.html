@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Monochrome Boids — Single-file</title>
+  <style>
+    /* Monochrome aesthetic: dark background, white/gray boids and trails */
+    html,body{height:100%;margin:0;background:#0a0a0a;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    canvas{display:block;width:100vw;height:100vh}
+    .ui {
+      position:fixed;right:12px;top:12px;background:rgba(10,10,10,0.5);backdrop-filter:blur(6px);padding:10px;border-radius:8px;border:1px solid rgba(255,165,0,0.12);
+      color:#ddd;font-size:13px;line-height:1.4;z-index:10
+    }
+    .ui label{display:flex;align-items:center;gap:8px;margin:6px 0}
+    input[type=range]{width:160px}
+    button{background:transparent;border:1px solid rgba(255,255,255,0.08);color:#ddd;padding:6px 8px;border-radius:6px;cursor:pointer}
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div class="ui" aria-hidden="false">
+    <div style="font-weight:600;margin-bottom:6px">Monochrome Boids</div>
+    <label>Count <input id="count" type="range" min="50" max="600" value="180"></label>
+    <label>Speed <input id="speed" type="range" min="0.5" max="6" step="0.1" value="2.6"></label>
+    <label>Perception <input id="perception" type="range" min="10" max="200" value="70"></label>
+    <label>Separation <input id="sep" type="range" min="0" max="3" step="0.05" value="1.2"></label>
+    <label>Alignment <input id="ali" type="range" min="0" max="3" step="0.05" value="1.0"></label>
+    <label>Cohesion <input id="coh" type="range" min="0" max="3" step="0.05" value="0.9"></label>
+    <div style="display:flex;gap:6px;margin-top:8px">
+      <button id="pause">Pause</button>
+      <button id="clear">Clear Trails</button>
+    </div>
+    <div style="margin-top:8px;font-size:11px;opacity:0.8">Tip: drag sliders to tune behaviour — smaller perception creates flocking islands.</div>
+  </div>
+
+  <script>
+    // Monochrome Boids — single-file
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    let W = canvas.width = innerWidth;
+    let H = canvas.height = innerHeight;
+
+    window.addEventListener('resize', ()=>{
+      W = canvas.width = innerWidth;
+      H = canvas.height = innerHeight;
+      // redraw full opaque background to avoid stretched trail artifacts
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(0,0,W,H);
+    });
+
+    // Utility
+    const rand = (a,b=0)=> (b? a + Math.random()*(b-a) : Math.random()*a);
+    class Vec{
+      constructor(x=0,y=0){this.x=x;this.y=y}
+      add(v){this.x+=v.x;this.y+=v.y;return this}
+      sub(v){this.x-=v.x;this.y-=v.y;return this}
+      mult(s){this.x*=s;this.y*=s;return this}
+      div(s){this.x/=s;this.y/=s;return this}
+      mag(){return Math.hypot(this.x,this.y)}
+      setMag(m){const a=this.mag()||1;this.mult(m/a);return this}
+      limit(m){if(this.mag()>m)this.setMag(m);return this}
+      copy(){return new Vec(this.x,this.y)}
+    }
+
+    // Boid
+    class Boid{
+      constructor(){
+        this.pos = new Vec(rand(W), rand(H));
+        const angle = rand(Math.PI*2);
+        this.vel = new Vec(Math.cos(angle), Math.sin(angle)).setMag(rand(1,3));
+        this.acc = new Vec();
+        this.maxForce = 0.06; // steering strength
+        this.r = 3.6; // visual size
+      }
+      edges(){
+        if(this.pos.x < -10) this.pos.x = W + 10;
+        if(this.pos.x > W + 10) this.pos.x = -10;
+        if(this.pos.y < -10) this.pos.y = H + 10;
+        if(this.pos.y > H + 10) this.pos.y = -10;
+      }
+      applyForce(f){ this.acc.add(f); }
+      flock(boids, opts){
+        const perception = opts.perception;
+        let total = 0;
+        const steeringAlign = new Vec();
+        const steeringCoh = new Vec();
+        const steeringSep = new Vec();
+        for(const other of boids){
+          const d = Math.hypot(this.pos.x-other.pos.x, this.pos.y-other.pos.y);
+          if(other!==this && d < perception){
+            // alignment
+            steeringAlign.add(other.vel);
+            // cohesion
+            steeringCoh.add(other.pos);
+            // separation
+            const diff = new Vec(this.pos.x-other.pos.x, this.pos.y-other.pos.y).div(d||1);
+            steeringSep.add(diff);
+            total++;
+          }
+        }
+        if(total>0){
+          steeringAlign.div(total).setMag(opts.speed).sub(this.vel).limit(this.maxForce).mult(opts.alignment);
+          steeringCoh.div(total).sub(this.pos).setMag(opts.speed).sub(this.vel).limit(this.maxForce).mult(opts.cohesion);
+          steeringSep.div(total).setMag(opts.speed).sub(this.vel).limit(this.maxForce).mult(opts.separation);
+
+          this.applyForce(steeringAlign);
+          this.applyForce(steeringCoh);
+          this.applyForce(steeringSep);
+        }
+      }
+      update(opts){
+        this.vel.add(this.acc).limit(opts.speed);
+        this.pos.add(this.vel);
+        this.acc.mult(0);
+      }
+      draw(ctx, opts){
+        // monochrome: subtle glow/halo + triangle for direction
+        const angle = Math.atan2(this.vel.y, this.vel.x);
+        ctx.save();
+        ctx.translate(this.pos.x, this.pos.y);
+        ctx.rotate(angle);
+
+        // halo (soft, thin) using globalAlpha
+        ctx.beginPath();
+        ctx.fillStyle = 'rgba(255,165,0,0.12)';
+        ctx.ellipse(0,0, this.r*4, this.r*2.6, 0, 0, Math.PI*2);
+        ctx.fill();
+
+        // body - sharp triangle
+        ctx.beginPath();
+        ctx.moveTo(this.r*2.6,0);
+        ctx.lineTo(-this.r*1.4, this.r);
+        ctx.lineTo(-this.r*1.4, -this.r);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(255,220,0,0.95)';
+        ctx.fill();
+
+        ctx.restore();
+      }
+    }
+
+    // Simulation state
+    let boids = [];
+    function init(n=180){
+      boids = [];
+      for(let i=0;i<n;i++) boids.push(new Boid());
+      // clear canvas
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(0,0,W,H);
+    }
+
+    // Default options (will be hooked to UI)
+    const opts = {
+      speed: 2.6,
+      perception: 70,
+      separation: 1.2,
+      alignment: 1.0,
+      cohesion: 0.9
+    };
+
+    // Animate with subtle trails: draw semi-transparent rectangle each frame
+    let running = true;
+    function animate(){
+      if(running){
+        // fade with small alpha to keep trails
+        ctx.fillStyle = 'rgba(10,10,10,0.14)';
+        ctx.fillRect(0,0,W,H);
+
+        for(const b of boids){
+          b.flock(boids, opts);
+          b.update(opts);
+          b.edges();
+          b.draw(ctx, opts);
+        }
+      }
+      requestAnimationFrame(animate);
+    }
+
+    // UI wiring
+    const el = id=>document.getElementById(id);
+    el('count').addEventListener('input', e=>{
+      const val = +e.target.value;
+      const diff = val - boids.length;
+      if(diff>0) for(let i=0;i<diff;i++) boids.push(new Boid());
+      else boids.splice(val);
+    });
+    el('speed').addEventListener('input', e=> opts.speed = +e.target.value);
+    el('perception').addEventListener('input', e=> opts.perception = +e.target.value);
+    el('sep').addEventListener('input', e=> opts.separation = +e.target.value);
+    el('ali').addEventListener('input', e=> opts.alignment = +e.target.value);
+    el('coh').addEventListener('input', e=> opts.cohesion = +e.target.value);
+
+    el('pause').addEventListener('click', ()=>{
+      running = !running;
+      el('pause').textContent = running ? 'Pause' : 'Resume';
+    });
+    el('clear').addEventListener('click', ()=>{
+      ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0,0,W,H);
+    });
+
+    // mouse attractor: small influence where pointer is held
+    let mouse = {x:W/2,y:H/2,down:false};
+    window.addEventListener('pointerdown',(e)=>{mouse.down=true;mouse.x=e.clientX;mouse.y=e.clientY});
+    window.addEventListener('pointerup',()=>mouse.down=false);
+    window.addEventListener('pointermove',(e)=>{mouse.x=e.clientX;mouse.y=e.clientY});
+
+    // small influence in boid loop (pull towards mouse when down)
+    const originalFlock = Boid.prototype.flock;
+    Boid.prototype.flock = function(boids, opts){
+      originalFlock.call(this, boids, opts);
+      if(mouse.down){
+        const d = Math.hypot(this.pos.x-mouse.x, this.pos.y-mouse.y);
+        if(d < 220){
+          const pull = new Vec(mouse.x-this.pos.x, mouse.y-this.pos.y).setMag((220-d)/160);
+          this.applyForce(pull);
+        }
+      }
+    };
+
+    // Start
+    init(180);
+    animate();
+
+    // subtle keyboard shortcuts
+    window.addEventListener('keydown', (e)=>{
+      if(e.key==='c') ctx.fillStyle = '#0a0a0a', ctx.fillRect(0,0,W,H);
+      if(e.key===' ') { running = !running; el('pause').textContent = running ? 'Pause' : 'Resume'; }
+    });
+  </script>
+</body>
+</html>
+

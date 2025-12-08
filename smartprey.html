@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Predator–Prey — Intelligence & Evolution (Black & Yellow)</title>
+<style>
+  :root {
+    --bg: #000;
+    --pred: #ffdd33;
+    --prey: #ffffff;
+    --muted: #888;
+    --panel: rgba(255,221,51,0.06);
+  }
+  html,body { height:100%; margin:0; background:var(--bg); color:var(--pred); font-family:Inter,system-ui,Arial; }
+  #topbar {
+    position:fixed; left:0; right:0; top:0; height:56px; display:flex; align-items:center; gap:12px;
+    padding:8px 12px; background:linear-gradient(180deg, rgba(255,221,51,0.04), rgba(255,221,51,0.02)); z-index:20;
+    border-bottom:1px solid rgba(255,221,51,0.06);
+  }
+  .title { font-weight:700; font-size:16px; color:var(--pred); margin-right:8px; }
+  #controls {
+    display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+  }
+  .ctrl { color:var(--pred); font-size:13px; display:flex; gap:6px; align-items:center; }
+  .ctrl input[type="range"] { accent-color: #ffdd33; width:120px; }
+  button {
+    background:transparent; border:1px solid rgba(255,221,51,0.15); color:var(--pred); padding:6px 10px; border-radius:6px;
+    cursor:pointer;
+  }
+  button.primary { background:var(--pred); color:#000; border-color:transparent; }
+  #layout { display:grid; grid-template-columns: 1fr 360px; gap:12px; height:calc(100vh - 56px); padding:12px; box-sizing:border-box; }
+  #simwrap { position:relative; background:transparent; overflow:hidden; border-radius:8px; border:1px solid rgba(255,255,255,0.02); }
+  canvas { display:block; width:100%; height:100%; background:transparent; }
+  #sidepanel {
+    background: linear-gradient(180deg, rgba(255,221,51,0.02), rgba(255,221,51,0.01));
+    border-radius:8px; padding:12px; color:var(--pred); border:1px solid rgba(255,221,51,0.04); height:100%; box-sizing:border-box;
+  }
+  h3 { margin:6px 0 8px 0; color:var(--pred); font-size:15px; }
+  .stat { font-size:13px; color:var(--prey); margin-bottom:6px; }
+  .graph { width:100%; height:160px; background:rgba(0,0,0,0.2); border-radius:6px; border:1px solid rgba(255,221,51,0.03); }
+  label { font-size:12px; color:var(--muted); display:block; margin-bottom:4px; }
+  .footer-note { font-size:12px; color:var(--muted); margin-top:10px; }
+  .small { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <div class="title">Predator–Prey Intelligence · Evolution · Energy</div>
+  <div id="controls">
+    <div class="ctrl">
+      <label class="small">Prey</label>
+      <input id="preyCount" type="range" min="10" max="400" value="120">
+    </div>
+    <div class="ctrl">
+      <label class="small">Predators</label>
+      <input id="predCount" type="range" min="1" max="40" value="8">
+    </div>
+    <div class="ctrl">
+      <label class="small">Fear Sensitivity</label>
+      <input id="fear" type="range" min="0" max="2" step="0.05" value="0.9">
+    </div>
+    <div class="ctrl">
+      <button id="toggleEvolution" class="primary">Evolution: ON</button>
+    </div>
+    <div class="ctrl">
+      <button id="toggleML">ML Predators: ON</button>
+    </div>
+    <div class="ctrl">
+      <button id="reset">Reset</button>
+    </div>
+  </div>
+</div>
+
+<div id="layout">
+  <div id="simwrap">
+    <canvas id="sim"></canvas>
+    <!-- overlay text -->
+    <div id="hud" style="position:absolute; left:10px; bottom:10px; color:var(--prey); font-size:13px; text-shadow:0 1px 0 rgba(0,0,0,0.8)"></div>
+  </div>
+
+  <div id="sidepanel">
+    <h3>Ecosystem Stats</h3>
+    <div class="stat">Prey: <span id="statPrey">0</span></div>
+    <div class="stat">Predators: <span id="statPred">0</span></div>
+    <div class="stat">Ticks: <span id="statTicks">0</span></div>
+
+    <h3>Population Graph</h3>
+    <canvas id="graph" class="graph"></canvas>
+
+    <h3>Simulation Controls</h3>
+    <label>Breed energy threshold (prey)</label>
+    <input id="preyBreed" type="range" min="40" max="200" value="100">
+    <label>Predator starvation time (ticks)</label>
+    <input id="predStarve" type="range" min="100" max="2000" value="900">
+
+    <div class="footer-note">
+      Behavior highlights:
+      <ul style="color:var(--muted); margin:6px 0 0 18px; padding:0;">
+        <li>Prey cluster for safety, but panic & scatter when predators close.</li>
+        <li>Predators avoid dense clusters and target isolated prey.</li>
+        <li>Predator "brains" are tiny neural nets whose weights evolve by success.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script>
+/* =========================
+   Predator-Prey Simulation
+   Black & Yellow theme
+   Features:
+   - Prey flocking + panic + breeding
+   - Predators with energy, starvation, and either rule-based or tiny NN (ML)
+   - Evolution: predator weights selected & mutated
+   - Population graph
+   - Controls for parameters
+   ========================= */
+
+const simCanvas = document.getElementById('sim');
+const simCtx = simCanvas.getContext('2d');
+const graphCanvas = document.getElementById('graph');
+const graphCtx = graphCanvas.getContext('2d');
+
+function resize() {
+  simCanvas.width = document.getElementById('simwrap').clientWidth;
+  simCanvas.height = document.getElementById('simwrap').clientHeight;
+  graphCanvas.width = graphCanvas.clientWidth * devicePixelRatio;
+  graphCanvas.height = graphCanvas.clientHeight * devicePixelRatio;
+  graphCtx.scale(devicePixelRatio, devicePixelRatio);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Controls
+const preyCountSlider = document.getElementById('preyCount');
+const predCountSlider = document.getElementById('predCount');
+const fearSlider = document.getElementById('fear');
+const preyBreedSlider = document.getElementById('preyBreed');
+const predStarveSlider = document.getElementById('predStarve');
+const toggleEvolutionBtn = document.getElementById('toggleEvolution');
+const toggleMLBtn = document.getElementById('toggleML');
+const resetBtn = document.getElementById('reset');
+
+let EVOLUTION = true;
+let ML_PRED = true;
+toggleEvolutionBtn.addEventListener('click', () => {
+  EVOLUTION = !EVOLUTION;
+  toggleEvolutionBtn.textContent = 'Evolution: ' + (EVOLUTION ? 'ON' : 'OFF');
+  toggleEvolutionBtn.classList.toggle('primary', EVOLUTION);
+});
+toggleMLBtn.addEventListener('click', () => {
+  ML_PRED = !ML_PRED;
+  toggleMLBtn.textContent = 'ML Predators: ' + (ML_PRED ? 'ON' : 'OFF');
+  toggleMLBtn.classList.toggle('primary', ML_PRED);
+});
+resetBtn.addEventListener('click', initSimulation);
+
+// HUD
+const hud = document.getElementById('hud');
+const statPrey = document.getElementById('statPrey');
+const statPred = document.getElementById('statPred');
+const statTicks = document.getElementById('statTicks');
+
+// Simulation parameters & state
+let prey = [];
+let predators = [];
+let ticks = 0;
+let history = { prey:[], pred:[] };
+
+// Utility
+function rand(min,max){ return Math.random()*(max-min)+min; }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+
+// --- Simple Neural Net for predators (tiny perceptron-like) ---
+class Brain {
+  constructor(weights){
+    // inputs: dx_to_closest, dy_to_closest, dist_to_closest_norm, local_prey_density, energy_norm, bias
+    // outputs: steer_x, steer_y (raw values)
+    this.nInputs = 6;
+    this.nOutputs = 2;
+    if (weights) this.w = weights.slice();
+    else {
+      this.w = [];
+      for (let i=0;i<this.nOutputs*this.nInputs;i++) this.w.push(rand(-1,1));
+    }
+  }
+  // forward: returns two outputs
+  forward(inputs){
+    let out = [0,0];
+    for (let o=0;o<2;o++){
+      let sum = 0;
+      for (let i=0;i<this.nInputs;i++) sum += this.w[o*this.nInputs + i] * inputs[i];
+      out[o] = sum;
+    }
+    // normalize to unit vector
+    let mag = Math.hypot(out[0], out[1]) + 1e-6;
+    return [out[0]/mag, out[1]/mag];
+  }
+  copyMutated(mrate=0.12, mscale=0.6){
+    let nw = this.w.slice();
+    for (let i=0;i<nw.length;i++){
+      if (Math.random() < mrate) nw[i] += rand(-mscale, mscale);
+    }
+    return new Brain(nw);
+  }
+}
+
+// Entities
+class Prey {
+  constructor(x,y){
+    this.x = x; this.y = y;
+    this.vx = rand(-1,1);
+    this.vy = rand(-1,1);
+    this.size = 3;
+    this.energy = rand(40,120);
+    this.maxSpeed = rand(1.2,2.4);
+    this.age = 0;
+  }
+  update(preds, allPrey){
+    this.age++;
+    // compute local density and group center
+    let neighbors = 0;
+    let cx=0, cy=0;
+    for (let p of allPrey){
+      let d = Math.hypot(p.x - this.x, p.y - this.y);
+      if (d < 60){ neighbors++; cx+=p.x; cy+=p.y; }
+    }
+    let density = neighbors / allPrey.length;
+    let groupCenter = neighbors>0 ? {x:cx/neighbors, y:cy/neighbors} : {x:this.x, y:this.y};
+
+    // detect predators near
+    let panic = false;
+    let nearestDist = 1e9;
+    for (let pr of preds){
+      let d = Math.hypot(pr.x - this.x, pr.y - this.y);
+      nearestDist = Math.min(nearestDist,d);
+      if (d < 120 * parseFloat(fearSlider.value)) panic = true;
+    }
+
+    if (panic){
+      // scatter: random jitter + flee from nearest predators
+      this.vx += rand(-0.7,0.7) + (this.x - (preds[0]?.x||this.x))*0.002;
+      this.vy += rand(-0.7,0.7) + (this.y - (preds[0]?.y||this.y))*0.002;
+      // reduce energy when panicking
+      this.energy -= 0.08;
+    } else {
+      // safety in numbers: steer toward group center
+      this.vx += (groupCenter.x - this.x) * (0.002 + density*0.006);
+      this.vy += (groupCenter.y - this.y) * (0.002 + density*0.006);
+      // small random wander
+      this.vx += rand(-0.05,0.05);
+      this.vy += rand(-0.05,0.05);
+      this.energy += 0.01; // relaxed regains tiny energy (for breeding)
+    }
+
+    // limit speed
+    let sp = Math.hypot(this.vx, this.vy) || 1;
+    if (sp > this.maxSpeed){
+      this.vx = (this.vx/sp) * this.maxSpeed;
+      this.vy = (this.vy/sp) * this.maxSpeed;
+    }
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // bounds wrap
+    if (this.x < 0) this.x = simCanvas.width;
+    if (this.x > simCanvas.width) this.x = 0;
+    if (this.y < 0) this.y = simCanvas.height;
+    if (this.y > simCanvas.height) this.y = 0;
+
+    // breeding
+    const breedThreshold = parseFloat(preyBreedSlider.value);
+    if (this.energy > breedThreshold && Math.random() < 0.01){
+      // spawn nearby child
+      this.energy *= 0.5;
+      let child = new Prey(this.x + rand(-6,6), this.y + rand(-6,6));
+      child.energy = this.energy * 0.5;
+      allPrey.push(child);
+    }
+
+    // natural decay
+    this.energy -= 0.002;
+    if (this.energy < 0) this.energy = 0;
+  }
+
+  draw(ctx){
+    ctx.beginPath();
+    ctx.fillStyle = '#ffffff';
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+class Predator {
+  constructor(x,y, brain){
+    this.x = x; this.y = y;
+    this.vx = rand(-1,1); this.vy = rand(-1,1);
+    this.size = 6;
+    this.energy = 220; // higher energy pool
+    this.maxSpeed = 2.6;
+    this.age = 0;
+    this.kills = 0;
+    this.survival = 0;
+    this.brain = brain || new Brain();
+    this.fitness = 0;
+  }
+
+  update(preys){
+    this.age++;
+    this.survival++;
+    // find nearest prey and local density
+    if (preys.length === 0){
+      // wander when no prey
+      this.vx += rand(-0.1,0.1);
+      this.vy += rand(-0.1,0.1);
+    } else {
+      // compute nearest prey and density around each candidate
+      let nearest = null; let nd = 1e9;
+      for (let p of preys){
+        let d = Math.hypot(p.x - this.x, p.y - this.y);
+        if (d < nd){ nd = d; nearest = p; }
+      }
+
+      // compute local density around nearest
+      let localCount = 0;
+      for (let p of preys) if (Math.hypot(p.x - nearest.x, p.y - nearest.y) < 60) localCount++;
+      let localDensity = localCount / preys.length; // [0..1]
+
+      // If ML enabled, use brain, otherwise rule-based
+      if (ML_PRED){
+        // inputs normalized:
+        let dx = (nearest.x - this.x) / simCanvas.width;
+        let dy = (nearest.y - this.y) / simCanvas.height;
+        let distNorm = Math.min(1, nd / Math.hypot(simCanvas.width, simCanvas.height));
+        let energyNorm = clamp(this.energy / 400, 0, 1);
+        let inputs = [dx, dy, distNorm, localDensity, energyNorm, 1.0];
+        let out = this.brain.forward(inputs);
+        // apply steering from brain outputs
+        this.vx += out[0] * 0.6;
+        this.vy += out[1] * 0.6;
+        // predators prefer isolated prey: if nearby cluster is dense, back off slightly
+        if (localDensity > 0.09){
+          // retreat from cluster center (simple)
+          this.vx += (this.x - nearest.x) * 0.0015 * (localDensity*6);
+          this.vy += (this.y - nearest.y) * 0.0015 * (localDensity*6);
+        }
+      } else {
+        // rule-based: steer toward isolated prey; avoid dense clusters
+        let prefer = (1 - localDensity) * 1.6;
+        this.vx += ((nearest.x - this.x) / nd) * 0.8 * prefer;
+        this.vy += ((nearest.y - this.y) / nd) * 0.8 * prefer;
+        if (localDensity > 0.12){
+          // retreat slightly
+          this.vx -= ((nearest.x - this.x) / nd) * 0.6 * localDensity;
+          this.vy -= ((nearest.y - this.y) / nd) * 0.6 * localDensity;
+        }
+      }
+    }
+
+    // limit speed
+    let sp = Math.hypot(this.vx, this.vy) || 1;
+    if (sp > this.maxSpeed){
+      this.vx = (this.vx/sp) * this.maxSpeed;
+      this.vy = (this.vy/sp) * this.maxSpeed;
+    }
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // wrap
+    if (this.x < 0) this.x = simCanvas.width;
+    if (this.x > simCanvas.width) this.x = 0;
+    if (this.y < 0) this.y = simCanvas.height;
+    if (this.y > simCanvas.height) this.y = 0;
+
+    // energy usage
+    this.energy -= 0.08 + sp*0.01; // moving costs
+    if (this.energy < 0) this.energy = 0;
+  }
+
+  tryEat(preys){
+    // collision check with all prey
+    for (let i = preys.length -1; i>=0; i--){
+      let p = preys[i];
+      let d = Math.hypot(p.x - this.x, p.y - this.y);
+      if (d < this.size + p.size){
+        // Eat
+        preys.splice(i,1);
+        this.energy += 60 + p.energy*0.4;
+        this.kills++;
+        this.fitness += 1.0;
+        if (this.energy > 500) this.energy = 500;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  draw(ctx){
+    // body
+    ctx.beginPath();
+    ctx.fillStyle = '#ffdd33';
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+    ctx.fill();
+    // eye/pupil direction
+    ctx.beginPath();
+    let ang = Math.atan2(this.vy, this.vx);
+    let ex = this.x + Math.cos(ang)* (this.size*0.5);
+    let ey = this.y + Math.sin(ang)* (this.size*0.5);
+    ctx.fillStyle = '#000';
+    ctx.arc(ex, ey, 1.4, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+// --- Initialization and Reset ---
+function initSimulation(){
+  prey = [];
+  predators = [];
+  ticks = 0;
+  history = { prey:[], pred:[] };
+
+  let pcount = parseInt(preyCountSlider.value);
+  for (let i=0;i<pcount;i++){
+    prey.push(new Prey(rand(0,simCanvas.width), rand(0,simCanvas.height)));
+  }
+  let prcount = parseInt(predCountSlider.value);
+  for (let i=0;i<prcount;i++){
+    // optionally seed predator population with mutated brains
+    predators.push(new Predator(rand(0,simCanvas.width), rand(0,simCanvas.height), new Brain()));
+  }
+}
+initSimulation();
+
+// Keep predators count responsive to slider: add/remove gently
+function syncCounts(){
+  let desiredP = parseInt(preyCountSlider.value);
+  if (prey.length < desiredP){
+    for (let i=0;i<desiredP-prey.length;i++) prey.push(new Prey(rand(0,simCanvas.width), rand(0,simCanvas.height)));
+  } else if (prey.length > desiredP){
+    prey.splice(0, prey.length - desiredP);
+  }
+  let desiredPred = parseInt(predCountSlider.value);
+  if (predators.length < desiredPred){
+    for (let i=0;i<desiredPred - predators.length;i++) predators.push(new Predator(rand(0,simCanvas.width), rand(0,simCanvas.height), new Brain()));
+  } else if (predators.length > desiredPred){
+    predators.splice(0, predators.length - desiredPred);
+  }
+}
+
+// --- Evolutionary step for predators ---
+let evoCooldown = 0;
+function evolutionStep(){
+  if (!EVOLUTION) return;
+  // every N ticks, select top predators and produce offspring to replace worst
+  const period = 1200; // ticks
+  if (ticks % period !== 0 || predators.length < 2) return;
+
+  // compute fitness combining kills and survival and energy leftover
+  predators.forEach(p => {
+    p.fitness = p.kills * 2 + p.survival * 0.002 + (p.energy/200);
+  });
+
+  // sort
+  predators.sort((a,b)=> b.fitness - a.fitness);
+  // preserve top 30%
+  let keep = Math.max(1, Math.floor(predators.length * 0.35));
+  let survivors = predators.slice(0, keep);
+  let newPop = survivors.map(s => new Predator(rand(0,simCanvas.width), rand(0,simCanvas.height), s.brain.copyMutated(0.06,0.5)));
+  // fill remaining with mutated children
+  while (newPop.length < parseInt(predCountSlider.value)){
+    let parent = survivors[Math.floor(Math.random()*survivors.length)];
+    let childBrain = parent.brain.copyMutated(0.12, 0.8);
+    newPop.push(new Predator(rand(0,simCanvas.width), rand(0,simCanvas.height), childBrain));
+  }
+  predators = newPop;
+}
+
+// --- Population graph helpers ---
+let graphData = { prey:[], pred:[], maxPoints: 250 };
+function pushHistory(){
+  if (graphData.prey.length >= graphData.maxPoints){
+    graphData.prey.shift(); graphData.pred.shift();
+  }
+  graphData.prey.push(prey.length);
+  graphData.pred.push(predators.length);
+}
+function drawGraph(){
+  let w = graphCanvas.clientWidth;
+  let h = graphCanvas.clientHeight;
+  graphCtx.clearRect(0,0,w,h);
+  // background grid
+  graphCtx.fillStyle = 'rgba(0,0,0,0.18)';
+  graphCtx.fillRect(0,0,w,h);
+  // axes lines
+  graphCtx.strokeStyle = 'rgba(255,255,255,0.04)';
+  graphCtx.beginPath();
+  for (let i=0;i<4;i++){
+    let y = (i+1)*h/5;
+    graphCtx.moveTo(0,y); graphCtx.lineTo(w,y);
+  }
+  graphCtx.stroke();
+
+  // find max for scaling
+  let maxVal = Math.max(1, ...graphData.prey, ...graphData.pred);
+
+  // draw prey (white)
+  graphCtx.beginPath();
+  for (let i=0;i<graphData.prey.length;i++){
+    let x = (i / Math.max(1,graphData.prey.length-1)) * w;
+    let y = h - (graphData.prey[i]/maxVal) * h;
+    if (i===0) graphCtx.moveTo(x,y); else graphCtx.lineTo(x,y);
+  }
+  graphCtx.strokeStyle = '#ffffff';
+  graphCtx.lineWidth = 1.6;
+  graphCtx.stroke();
+
+  // draw predators (yellow)
+  graphCtx.beginPath();
+  for (let i=0;i<graphData.pred.length;i++){
+    let x = (i / Math.max(1,graphData.pred.length-1)) * w;
+    let y = h - (graphData.pred[i]/maxVal) * h;
+    if (i===0) graphCtx.moveTo(x,y); else graphCtx.lineTo(x,y);
+  }
+  graphCtx.strokeStyle = '#ffdd33';
+  graphCtx.lineWidth = 1.6;
+  graphCtx.stroke();
+
+  // legend
+  graphCtx.fillStyle = '#ffffff';
+  graphCtx.font = '11px Arial';
+  graphCtx.fillText('Prey', 6, 12);
+  graphCtx.fillStyle = '#ffdd33';
+  graphCtx.fillText('Predators', 60, 12);
+}
+
+// --- Main loop ---
+function step(){
+  ticks++;
+  syncCounts();
+
+  // update entities
+  for (let pr of predators) pr.update(prey);
+
+  // predators try to eat
+  for (let pr of predators) pr.tryEat(prey);
+
+  // remove starved predators
+  const starvationTicks = parseInt(predStarveSlider.value);
+  for (let i=predators.length-1;i>=0;i--){
+    if (predators[i].energy <= 0 || predators[i].survival > starvationTicks && predators[i].energy < 10){
+      predators.splice(i,1);
+    }
+  }
+
+  // update prey
+  for (let p of prey) p.update(predators, prey);
+
+  // evolution step occasionally
+  evolutionStep();
+
+  // push to history and graph occasionally
+  if (ticks % 4 === 0) { pushHistory(); drawGraph(); }
+
+  // update HUD & stats
+  statPrey.textContent = prey.length;
+  statPred.textContent = predators.length;
+  statTicks.textContent = ticks;
+
+  // draw scene
+  drawScene();
+
+  requestAnimationFrame(step);
+}
+
+// draw everything
+function drawScene(){
+  simCtx.clearRect(0,0,simCanvas.width,simCanvas.height);
+
+  // subtle background vignette
+  const g = simCtx.createLinearGradient(0,0,0,simCanvas.height);
+  g.addColorStop(0, 'rgba(0,0,0,0.0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.15)');
+  simCtx.fillStyle = g;
+  simCtx.fillRect(0,0,simCanvas.width,simCanvas.height);
+
+  // draw prey as small white dots; cluster glow when dense
+  for (let p of prey){
+    // small halo if energy low (panic) - subtle
+    if (p.energy < 20){
+      simCtx.beginPath();
+      simCtx.fillStyle = 'rgba(255,255,255,0.06)';
+      simCtx.arc(p.x, p.y, 8, 0, Math.PI*2);
+      simCtx.fill();
+    }
+    p.draw(simCtx);
+  }
+
+  // draw predators
+  for (let pr of predators) pr.draw(simCtx);
+
+  // HUD text
+  hud.innerHTML = `<div style="font-weight:600">Tick ${ticks}</div>
+                   <div style="color:#fff; margin-top:4px;">Prey ${prey.length} &nbsp;•&nbsp; Predators ${predators.length}</div>`;
+}
+
+// start loop
+step();
+
+/* --- interactions: clicking to spawn / remove --- */
+simCanvas.addEventListener('click', (e) => {
+  // left click spawns a prey, shift+click spawns predator
+  const rect = simCanvas.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  if (e.shiftKey){
+    predators.push(new Predator(x,y, new Brain()));
+  } else {
+    prey.push(new Prey(x,y));
+  }
+});
+
+/* Update sliders live behavior */
+preyCountSlider.addEventListener('input', ()=>{ /* handled in syncCounts */ });
+predCountSlider.addEventListener('input', ()=>{ /* handled */ });
+
+/* initial graph draw */
+drawGraph();
+
+</script>
+</body>
+</html>
